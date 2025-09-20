@@ -1,0 +1,399 @@
+import 'dart:async'; // Import the async library for Timer
+import 'package:flutter/material.dart';
+
+// NEW: Global constant for the reservation duration in minutes.
+const int RESERVATION_DURATION_IN_MINUTES = 15;
+
+void main() {
+  runApp(const MyApp());
+}
+
+class MyApp extends StatelessWidget {
+  const MyApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'Smart Parking',
+      theme: ThemeData(
+        fontFamily: 'Roboto',
+        brightness: Brightness.light,
+        primarySwatch: Colors.indigo,
+        visualDensity: VisualDensity.adaptivePlatformDensity,
+      ),
+      home: const ParkingHomePage(),
+      debugShowCheckedModeBanner: false,
+    );
+  }
+}
+
+class ParkingHomePage extends StatefulWidget {
+  const ParkingHomePage({super.key});
+
+  @override
+  State<ParkingHomePage> createState() => _ParkingHomePageState();
+}
+
+class _ParkingHomePageState extends State<ParkingHomePage> {
+  Map<String, String> parkingData = {
+    'A1': 'empty', 'A2': 'occupied', 'A3': 'empty', 'A4': 'reserved',
+    'B1': 'occupied', 'B2': 'occupied', 'B3': 'empty', 'B4': 'empty',
+    'C1': 'empty', 'C2': 'reserved', 'C3': 'occupied', 'C4': 'empty',
+  };
+
+  String? userBookedSlotId;
+  DateTime? bookingTime;
+
+  // NEW: State variables for the countdown timer.
+  Timer? _countdownTimer;
+  int _remainingSeconds = 0;
+
+  // NEW: Always cancel timers when the widget is disposed to prevent memory leaks.
+  @override
+  void dispose() {
+    _countdownTimer?.cancel();
+    super.dispose();
+  }
+
+  // NEW: Starts the reservation countdown.
+  void _startReservationTimer() {
+    _remainingSeconds = RESERVATION_DURATION_IN_MINUTES * 60;
+    // Cancel any existing timer before starting a new one.
+    _countdownTimer?.cancel();
+
+    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      setState(() {
+        if (_remainingSeconds > 0) {
+          _remainingSeconds--;
+        } else {
+          // Timer reached zero, so automatically cancel the booking.
+          _cancelReservation(isAuto: true);
+        }
+      });
+    });
+  }
+
+  // NEW: Centralized logic for cancelling a reservation.
+  void _cancelReservation({bool isAuto = false}) {
+    _countdownTimer?.cancel();
+    if (userBookedSlotId != null) {
+      setState(() {
+        parkingData[userBookedSlotId!] = 'empty';
+        _findUserBooking();
+      });
+
+      final message = isAuto
+          ? 'Reservation for slot $userBookedSlotId expired.'
+          : 'Booking for slot $userBookedSlotId cancelled.';
+      final color = isAuto ? Colors.red : Colors.grey[700];
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(message), backgroundColor: color),
+      );
+    }
+  }
+
+  void _findUserBooking() {
+    try {
+      userBookedSlotId = parkingData.entries.firstWhere((entry) => entry.value == 'user_booked').key;
+    } catch (e) {
+      userBookedSlotId = null;
+      bookingTime = null;
+      _countdownTimer?.cancel(); // Stop timer if no booking is found
+    }
+  }
+
+  void _onSlotTapped(String slotId) {
+    String status = parkingData[slotId]!;
+    switch (status) {
+      case 'empty':
+        if (userBookedSlotId != null) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('You already have an active booking.'), backgroundColor: Colors.orange),
+          );
+          return;
+        }
+        _showBookingConfirmationDialog(slotId);
+        break;
+      case 'user_booked':
+        _showBookingDetailsDialog();
+        break;
+      case 'occupied':
+      case 'reserved':
+        _showUnavailableDialog(status);
+        break;
+    }
+  }
+
+  void _showBookingConfirmationDialog(String slotId) {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Confirm Booking'),
+        content: Text('Do you want to book parking slot $slotId?'),
+        actions: [
+          TextButton(
+            child: const Text('Cancel'),
+            onPressed: () => Navigator.of(context).pop(),
+          ),
+          ElevatedButton(
+            child: const Text('Book Now'),
+            onPressed: () {
+              setState(() {
+                parkingData[slotId] = 'user_booked';
+                bookingTime = DateTime.now();
+                _findUserBooking();
+                // MODIFIED: Start the timer on booking confirmation.
+                _startReservationTimer();
+              });
+              Navigator.of(context).pop();
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text('Slot $slotId booked! You have 1 minute to park.'), backgroundColor: Colors.green),
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  // No changes to _showUnavailableDialog, _showBookingDetailsDialog, or _buildDetailRow...
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.grey[200],
+      appBar: AppBar(
+        title: const Text('Smart Parking Map', style: TextStyle(fontWeight: FontWeight.bold)),
+        backgroundColor: Colors.indigo.shade600,
+        elevation: 4.0,
+      ),
+      body: Column(
+        children: [
+          _buildLegend(),
+          Expanded(
+            child: GridView.builder(
+              padding: const EdgeInsets.all(16.0),
+              itemCount: parkingData.length,
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 4,
+                crossAxisSpacing: 12.0,
+                mainAxisSpacing: 12.0,
+                childAspectRatio: 1.6,
+              ),
+              itemBuilder: (BuildContext context, int index) {
+                String slotId = parkingData.keys.elementAt(index);
+                String status = parkingData.values.elementAt(index);
+                return ParkingSlot(
+                  slotId: slotId,
+                  status: status,
+                  onTap: () => _onSlotTapped(slotId),
+                );
+              },
+            ),
+          ),
+          if (userBookedSlotId != null) _buildBookingActions(),
+        ],
+      ),
+    );
+  }
+
+  // NEW: Helper to format remaining seconds into MM:SS format.
+  String _formatDuration(int totalSeconds) {
+    final minutes = (totalSeconds ~/ 60).toString().padLeft(2, '0');
+    final seconds = (totalSeconds % 60).toString().padLeft(2, '0');
+    return '$minutes:$seconds';
+  }
+
+  // MODIFIED: Builds the actions panel, now including the countdown timer.
+  Widget _buildBookingActions() {
+    return Container(
+      padding: const EdgeInsets.all(16.0),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        boxShadow: [ BoxShadow( color: Colors.black.withOpacity(0.1), spreadRadius: 0, blurRadius: 10, offset: const Offset(0, -5), ), ],
+        borderRadius: const BorderRadius.only( topLeft: Radius.circular(24), topRight: Radius.circular(24), ),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // NEW: The countdown timer display.
+          Text(
+            'Time Left: ${_formatDuration(_remainingSeconds)}',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 24,
+              fontWeight: FontWeight.bold,
+              color: _remainingSeconds < 10 ? Colors.red.shade700 : Colors.indigo.shade800,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Your Booking: Slot $userBookedSlotId',
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontSize: 16,
+              color: Colors.grey,
+            ),
+          ),
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  icon: const Icon(Icons.cancel_outlined),
+                  label: const Text('Cancel'),
+                  // MODIFIED: Calls the new centralized cancel function.
+                  onPressed: () => _cancelReservation(),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Colors.red.shade700,
+                    side: BorderSide(color: Colors.red.shade700),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: ElevatedButton.icon(
+                  icon: const Icon(Icons.article),
+                  label: const Text('View Details'),
+                  onPressed: _showBookingDetailsDialog,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.indigo.shade600,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                  ),
+                ),
+              ),
+            ],
+          )
+        ],
+      ),
+    );
+  }
+
+  // --- Unchanged methods from here ---
+
+  void _showUnavailableDialog(String status) {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Slot Not Available'),
+        content: Text('This slot is currently marked as "$status" and cannot be booked.'),
+        actions: [ TextButton( child: const Text('OK'), onPressed: () => Navigator.of(context).pop(), ), ],
+      ),
+    );
+  }
+
+  void _showBookingDetailsDialog() {
+    final String formattedTime = bookingTime != null
+        ? '${bookingTime!.hour.toString().padLeft(2, '0')}:${bookingTime!.minute.toString().padLeft(2, '0')}'
+        : 'N/A';
+    showDialog(
+      context: context,
+      builder: (BuildContext context) {
+        return AlertDialog(
+          title: Text('Booking Details: Slot $userBookedSlotId'),
+          content: SingleChildScrollView(
+            child: ListBody(
+              children: <Widget>[
+                _buildDetailRow('Status:', 'Reserved'),
+                _buildDetailRow('Vehicle No:', 'TN-38-5678'),
+                _buildDetailRow('Booked At:', formattedTime),
+                _buildDetailRow('Duration:', '${RESERVATION_DURATION_IN_MINUTES} min reservation'),
+              ],
+            ),
+          ),
+          actions: <Widget>[ TextButton( child: const Text('Close'), onPressed: () => Navigator.of(context).pop(), ), ],
+        );
+      },
+    );
+  }
+
+  Widget _buildDetailRow(String title, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4.0),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
+          Text(value),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLegend() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 12.0),
+      child: Wrap(
+        spacing: 16.0, runSpacing: 8.0, alignment: WrapAlignment.center,
+        children: [
+          _legendItem(Colors.green, 'Available'),
+          _legendItem(Colors.grey.shade600, 'Occupied'),
+          _legendItem(Colors.red.shade400, 'Reserved'),
+          _legendItem(Colors.blue.shade400, 'Your Booking'),
+        ],
+      ),
+    );
+  }
+
+  Widget _legendItem(Color color, String text) {
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      Container(width: 16, height: 16, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
+      const SizedBox(width: 6),
+      Text(text, style: const TextStyle(fontSize: 14)),
+    ]);
+  }
+}
+
+class ParkingSlot extends StatelessWidget {
+  final String slotId;
+  final String status;
+  final VoidCallback onTap;
+
+  const ParkingSlot({
+    super.key,
+    required this.slotId,
+    required this.status,
+    required this.onTap,
+  });
+
+  ({Color color, IconData icon}) _getStatusConfig() {
+    switch (status) {
+      case 'occupied': return (color: Colors.grey.shade600, icon: Icons.directions_car_filled);
+      case 'empty': return (color: Colors.green, icon: Icons.check_circle_outline);
+      case 'reserved': return (color: Colors.red.shade400, icon: Icons.lock_clock);
+      case 'user_booked': return (color: Colors.blue.shade400, icon: Icons.person_pin);
+      default: return (color: Colors.white, icon: Icons.help_outline);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final config = _getStatusConfig();
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12.0),
+      child: Container(
+        decoration: BoxDecoration(
+          gradient: LinearGradient( colors: [config.color.withOpacity(0.7), config.color], begin: Alignment.topLeft, end: Alignment.bottomRight, ),
+          borderRadius: BorderRadius.circular(12.0),
+          boxShadow: [ BoxShadow( color: Colors.black.withOpacity(0.25), spreadRadius: 1, blurRadius: 5, offset: const Offset(0, 3), ), ],
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(config.icon, color: Colors.white, size: 28),
+            const SizedBox(height: 4),
+            Text(
+              slotId,
+              style: const TextStyle( color: Colors.white, fontWeight: FontWeight.bold, fontSize: 18, shadows: [ Shadow(blurRadius: 2.0, color: Colors.black45, offset: Offset(1.0, 1.0)), ], ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
